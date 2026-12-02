@@ -9,7 +9,7 @@
 |---|---|---|
 | `ffmpeg` + `ffprobe` 在 PATH 上 | `asr_mimo.py` 直接 `ffmpeg not found` 退出 | Windows：`winget install Gyan.FFmpeg`；macOS：`brew install ffmpeg`；Linux：包管理器装 `ffmpeg` |
 | 一个 ASR 服务的 API key | 只会提示 `no API key`；不影响其它功能 | 见下面 §2 |
-| `local/private.toml` 里 `[asr] enabled = true` | 脚本拒绝运行（`ASR is switched off`） | 见 §1；这是**安全默认**，防止误花钱 |
+| `local/private.toml` 里 `[asr] enabled = true`（必须是 TOML 布尔值） | 脚本拒绝运行（`ASR is switched off`）；**配置缺失、损坏、没有 enabled 键、值不是布尔 true（含字符串 "false"/"true"）同样拒绝**，且停在读密钥/下载/ffmpeg/建输出之前 | 见 §1；这是**安全默认**，防止误花钱 |
 
 没有字幕又没有 ASR 时，技能会退回老行为：弹题按学科知识猜并标 `low_confidence`，复习卡**跳过这一节**，
 并在报告里写明「本节无字幕、未转写」。**不会静默失败，也不会假装有原文。**
@@ -30,8 +30,16 @@ chunk_seconds = 90        # 实测值；600 秒分块会让模型把同一段复
 # key_file   = "local/mimo.key"
 ```
 
-key 的读取顺序：`--api-key` → 环境变量（`MIMO_API_KEY`、`ASR_API_KEY`、`--provider-key-env` 指定的那个）→ `key_file`。
+**先定最终端点，再选密钥**（端点 = `--endpoint` → 配置 `endpoint` → MiMo 默认）：
+
+- **MiMo 官方端点**保留原顺序：`--api-key` → 环境变量（`--provider-key-env` 指定的那个、`MIMO_API_KEY`、`ASR_API_KEY`）→ `key_file`（`--key-file` → 配置 `key_file` → 默认 `local/mimo.key`）。
+- **其它端点**只认**明确为它指定**的密钥：`--api-key`、`--provider-key-env` 指定的环境变量（**缺失立即报错，不回退**）、或明确的 `--key-file` / 配置 `key_file`。**绝不读 `MIMO_API_KEY`/`ASR_API_KEY`，也绝不把默认 `local/mimo.key` 发给别家。**
+- 命令行 `--endpoint` 覆盖了配置端点时，配置里的 `key_file` 属于旧服务商，**不再沿用**（除非两者指向同一端点）。
+- `--force` 只决定本次是否启用转写，**不提供任何密钥**。
+
 `local/mimo.key` 只放一行 key，**不要提交、不要贴进 issue**。
+
+> Python 3.10 没有 `tomllib`：装 `pip install tomli`（或改用 3.11+）才能读到开关；两者都没有时脚本按「关闭」拒绝运行并提示修法，`--force` 可临时放行本次。
 
 ## 2. 选一个 ASR 服务
 
@@ -92,8 +100,9 @@ python -c "from faster_whisper import WhisperModel as W; m=W('small', device='cp
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | `ffmpeg not found on PATH` | 没装 ffmpeg | 装完重开终端 |
-| `ASR is switched off` | `[asr] enabled` 是 false 或缺文件 | 改配置，或临时 `--force` |
-| `no API key` | 三个来源都没有 key | 写 `local/mimo.key` 或设环境变量 |
+| `ASR is switched off` | `enabled` 是 false、缺文件、配置损坏、没有 enabled 键、值不是布尔 true，或 3.10 缺 TOML 解析器 | 按提示改配置（`enabled = true` 不带引号；3.10 装 `tomli`），或临时 `--force` |
+| `no API key`（MiMo） | MiMo 的几个来源都没有 key | 写 `local/mimo.key` 或设 `MIMO_API_KEY`/`ASR_API_KEY` |
+| `no API key for <endpoint>` / `environment variable ... is not set` | 自定义端点没有明确指定的密钥，或指定的环境变量缺失 | 用 `--api-key` / `--provider-key-env` / `--key-file`（或配置 `key_file`）为它指定；MiMo 密钥不会发给别家 |
 | 403 / 401 | key 错、或服务商要 `bearer` 而不是 `api-key` | 加 `--auth-style bearer` |
 | 转写整段重复 | 分块太大 | `--chunk-seconds 90` |
 | 下载 403 | 签名 mp4 需要 `Referer: https://mooc1.chaoxing.com/` | 脚本已带；直链过期就重新进节点取一次 |

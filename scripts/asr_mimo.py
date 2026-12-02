@@ -16,9 +16,20 @@ pipeline is: download → ffmpeg to 16 kHz mono mp3 → chunk → base64 per chu
         --endpoint https://api.groq.com/openai/v1/chat/completions `
         --model whisper-large-v3-turbo --auth-style bearer --provider-key-env GROQ_API_KEY
 
-The API key is read from `--api-key`, then `$MIMO_API_KEY` / `$ASR_API_KEY` / the provider
-env named by `--provider-key-env`, then `--key-file` (default `local/mimo.key`); it is never
-written into the transcript or the log.
+Transcription is OFF by default. It starts only when local/private.toml carries the real
+TOML boolean `[asr] enabled = true`, or this run passes `--force`. A missing, unreadable or
+key-less config, a non-boolean value (the string "false" included), and Python 3.10 without
+a TOML parser all stop the run before any key is read, any media downloaded, ffmpeg started
+or output file created. `--force` enables this run only; it never supplies credentials.
+
+The credential is chosen for the FINAL endpoint, never the other way round. MiMo's official
+endpoint keeps the original lookup: `--api-key`, then `$MIMO_API_KEY` / `$ASR_API_KEY` / the
+provider env named by `--provider-key-env`, then the key file (default `local/mimo.key`).
+Any other endpoint only accepts a key explicitly named for it — `--api-key`, an existing
+`--provider-key-env` variable, or an explicit `--key-file` / `[asr] key_file`. A named env
+var that is missing is an immediate error, and MiMo env vars / the default MiMo key file are
+never sent to another provider. Overriding the endpoint on the command line also drops the
+config's key file unless it names the same endpoint. Keys never reach the transcript or log.
 """
 
 import argparse
@@ -40,20 +51,52 @@ PRIVATE_CONFIG = Path(__file__).resolve().parents[1] / 'local' / 'private.toml'
 KEY_ENV_VARS = ('MIMO_API_KEY', 'ASR_API_KEY')
 
 
-def asr_enabled():
-    """`[asr] enabled` in local/private.toml; missing file or key means the public default (off)."""
+def load_private_config(path=None):
+    """Parse local/private.toml once: (payload, reason). payload is None when it cannot be trusted.
+
+    Python 3.11+ ships tomllib; Python 3.10 can use the `tomli` backport. With neither, the
+    config cannot be read, so the caller must treat ASR as off (the reason says how to fix it).
+    """
+    target = Path(path) if path is not None else PRIVATE_CONFIG
     try:
-        import tomllib
+        import tomllib as toml
     except ImportError:                     # Python < 3.11
-        return None, 'tomllib unavailable'
-    if not PRIVATE_CONFIG.is_file():
-        return None, 'no local/private.toml'
+        try:
+            import tomli as toml            # optional backport keeps 3.10 supported
+        except ImportError:
+            return None, ('no TOML parser: Python 3.10 has no tomllib; run `pip install tomli` '
+                          '(or use Python 3.11+) so [asr] enabled can be read')
+    if not target.is_file():
+        return None, ('local/private.toml is missing (copy private.toml.example to '
+                      'local/private.toml and set [asr] enabled = true)')
     try:
-        payload = tomllib.loads(PRIVATE_CONFIG.read_text(encoding='utf-8'))
+        return toml.loads(target.read_text(encoding='utf-8')), None
     except Exception as error:              # noqa: BLE001 - a broken config must be visible
-        return None, 'unreadable local/private.toml: {0}'.format(error)
-    value = (payload.get('asr') or {}).get('enabled')
-    return bool(value) if value is not None else None, None
+        return None, 'local/private.toml is unreadable: {0}'.format(error)
+
+
+def asr_off_message(enabled, reason):
+    """Explain why transcription refused to start, and how to turn it on legitimately."""
+    parts = ['ASR is switched off: transcription starts only when local/private.toml sets the '
+             'TOML boolean [asr] enabled = true, or this run passes --force.']
+    if reason:
+        parts.append(reason)
+    elif enabled is None:
+        parts.append('local/private.toml has no [asr] enabled key; add enabled = true under [asr].')
+    elif enabled is False:
+        parts.append('[asr] enabled = false; set it to true to allow transcription.')
+    else:
+        parts.append('[asr] enabled = {0!r} is not the TOML boolean true (quoted strings like '
+                     '"true"/"false" and numbers do not enable it); write enabled = true '
+                     'without quotes.'.format(enabled))
+    parts.append('Nothing was downloaded, transcoded or sent. Fix the config and re-run, or '
+                 'pass --force to enable this run only.')
+    return ' '.join(parts)
+
+
+def is_mimo_endpoint(endpoint):
+    """Only the exact official URL counts as MiMo; everything else is a custom provider."""
+    return (endpoint or ENDPOINT).strip().rstrip('/') == ENDPOINT
 
 
 def find_tool(name):
@@ -63,36 +106,52 @@ def find_tool(name):
     return path
 
 
-def read_key(args):
+def read_key(args, endpoint=ENDPOINT, config=None, config_credentials_apply=True):
+    """Pick the credential for the FINAL endpoint.
+
+    MiMo's official endpoint keeps the original lookup order. A custom endpoint only accepts
+    a key explicitly named for it; a named env var that is missing fails immediately instead
+    of falling back to MiMo. `config_credentials_apply` is False when the command line moved
+    the request to a different endpoint than the config's provider, so the config's key file
+    (minted for the old provider) is not reused.
+    """
     if args.api_key:
         return args.api_key.strip()
-    candidates = list(KEY_ENV_VARS)
+    config = config or {}
     provider_env = getattr(args, 'provider_key_env', None)
+    key_file_cli = getattr(args, 'key_file', None)
+    config_key_file = config.get('key_file') if config_credentials_apply else None
+    if not isinstance(config_key_file, str) or not config_key_file.strip():
+        config_key_file = None
+    if is_mimo_endpoint(endpoint):
+        candidates = list(KEY_ENV_VARS)
+        if provider_env:
+            candidates.insert(0, provider_env)
+        for name in candidates:
+            value = os.environ.get(name)
+            if value:
+                return value.strip()
+        path = Path(key_file_cli or config_key_file or DEFAULT_KEY_FILE)
+        if path.is_file():
+            return path.read_text(encoding='utf-8').strip()
+        raise SystemExit('no API key: set {0}, or write {1}'.format(' or '.join(candidates), path))
+    # Custom endpoint: no MiMo env vars, no default MiMo key file, no silent fallback.
     if provider_env:
-        candidates.insert(0, provider_env)
-    for name in candidates:
-        value = os.environ.get(name)
-        if value:
-            return value.strip()
-    path = Path(args.key_file)
-    if path.is_file():
-        return path.read_text(encoding='utf-8').strip()
-    raise SystemExit('no API key: set {0}, or write {1}'.format(' or '.join(candidates), path))
-
-
-def private_asr(section):
-    """`[asr]` table from local/private.toml, so a default can live in config instead of flags."""
-    try:
-        import tomllib
-    except ImportError:
-        return {}
-    if not PRIVATE_CONFIG.is_file():
-        return {}
-    try:
-        payload = tomllib.loads(PRIVATE_CONFIG.read_text(encoding='utf-8'))
-    except Exception:                       # noqa: BLE001 - a broken config is reported elsewhere
-        return {}
-    return payload.get(section) or {}
+        value = os.environ.get(provider_env)
+        if not value:
+            raise SystemExit('environment variable {0} was named for {1} but is not set; set it, '
+                             'or pass --api-key / --key-file. MiMo keys are never used for '
+                             'another provider.'.format(provider_env, endpoint))
+        return value.strip()
+    if key_file_cli or config_key_file:
+        path = Path(key_file_cli or config_key_file)
+        if path.is_file():
+            return path.read_text(encoding='utf-8').strip()
+        raise SystemExit('key file {0} (named for {1}) does not exist'.format(path, endpoint))
+    raise SystemExit('no API key for {0}: a non-MiMo endpoint needs a key explicitly given for '
+                     'it (--api-key, --provider-key-env, --key-file, or [asr] key_file in '
+                     'local/private.toml). MiMo credentials are never sent to other '
+                     'providers.'.format(endpoint))
 
 
 def fetch(url, target, timeout=600, referer='https://mooc1.chaoxing.com/', attempts=8):
@@ -205,7 +264,8 @@ def main(argv=None):
     parser.add_argument('--chunk-seconds', type=float, default=600, help='Chunk length (default 600)')
     parser.add_argument('--language', default='zh', choices=('zh', 'en', 'auto'))
     parser.add_argument('--api-key', help='API key (else env MIMO_API_KEY/ASR_API_KEY or key file)')
-    parser.add_argument('--key-file', default=str(DEFAULT_KEY_FILE))
+    parser.add_argument('--key-file', default=None,
+                        help='Key file (MiMo default: local/mimo.key; other providers need one named for them)')
     parser.add_argument('--provider-key-env', help='Extra env var to read the key from, e.g. GROQ_API_KEY')
     parser.add_argument('--endpoint', help='OpenAI-compatible chat-completions URL (default: MiMo)')
     parser.add_argument('--model', help='ASR model name (default: mimo-v2.5-asr)')
@@ -213,25 +273,31 @@ def main(argv=None):
                         help='api-key header (MiMo) or Authorization: Bearer (most other providers)')
     parser.add_argument('--keep-audio', action='store_true', help='Keep the intermediate mp3 chunks')
     parser.add_argument('--force', action='store_true',
-                        help='Run even when local/private.toml has [asr] enabled = false')
+                        help='Enable transcription for this run only, even when [asr] enabled is not '
+                             'true (missing/broken config included); does not supply credentials')
     args = parser.parse_args(argv)
 
-    config = private_asr('asr')
-    args.endpoint = args.endpoint or config.get('endpoint')
+    # Gate first: nothing below may read a key, download media, start ffmpeg or create output
+    # unless the config carries the real boolean true or this run explicitly forces it.
+    payload, config_reason = load_private_config()
+    config = (payload or {}).get('asr') or {}
+    enabled = config.get('enabled')
+    if enabled is not True and not args.force:
+        raise SystemExit(asr_off_message(enabled, config_reason))
+
+    # Resolve the FINAL endpoint before choosing any credential.
+    cli_endpoint = args.endpoint.strip() if isinstance(args.endpoint, str) and args.endpoint.strip() else None
+    config_endpoint = config.get('endpoint')
+    config_endpoint = config_endpoint.strip() if isinstance(config_endpoint, str) and config_endpoint.strip() else None
+    endpoint = cli_endpoint or config_endpoint or ENDPOINT
+    config_credentials_apply = cli_endpoint is None or (
+        cli_endpoint.rstrip('/') == (config_endpoint or ENDPOINT).rstrip('/'))
+    args.endpoint = endpoint
     args.model = args.model or config.get('model')
     args.auth_style = args.auth_style if args.auth_style != 'api-key' else (config.get('auth_style') or 'api-key')
-    if args.key_file == str(DEFAULT_KEY_FILE) and config.get('key_file'):
-        args.key_file = config['key_file']
 
-    enabled, why = asr_enabled()
-    if enabled is False and not args.force:
-        raise SystemExit('ASR is switched off: set [asr] enabled = true in local/private.toml '
-                         '(or pass --force). {0}'.format(why or ''))
-    if enabled is None and not args.force:
-        print('note: [asr] enabled not found in local/private.toml ({0}); continuing'.format(why or 'default'),
-              file=sys.stderr)
-
-    key = read_key(args)
+    key = read_key(args, endpoint=endpoint, config=config,
+                   config_credentials_apply=config_credentials_apply)
     ffmpeg = find_tool('ffmpeg')
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

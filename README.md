@@ -69,7 +69,9 @@ enabled = true             # 无字幕课转写
 ## ASR（无字幕转写）：默认关闭，按需开启
 
 只有「这节课没有字幕、你又想按老师原话答题/写复习卡」时才需要它。三个条件缺一不可：
-`ffmpeg` 在 PATH、有 ASR 服务的 key、`local/private.toml` 里 `[asr] enabled = true`。
+`ffmpeg` 在 PATH、有 ASR 服务的 key、`local/private.toml` 里 `[asr] enabled = true`（必须是 TOML 布尔值，
+配置缺失/损坏/写成字符串都会拒绝运行，`--force` 只放行本次）。密钥跟着最终端点走：换自定义端点时
+只用明确为它指定的 key，MiMo 的密钥不会发给别家（详见 [ASR 说明](references/asr.md)）。
 
 **它替你做什么**：进节点时读播放器里的字幕清单；没有字幕就取签名直链 mp4，切 90 秒分块转写，
 把文本存到 `runs/<task>/asr/<节>.txt`，再把这段原文用于弹题作答和复习卡；有字幕的课直接存 SRT，不花这笔钱。

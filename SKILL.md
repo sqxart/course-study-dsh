@@ -140,6 +140,10 @@ Harness 的通道事实、已实测范围与调用预算在 [DSH 运行说明](r
   功能 1/2 顺手调用，功能 4 直接复用，**同一节课的字幕不重复抓、转写不重复付费**。
 - [无字幕转写](scripts/asr_mimo.py)：无字幕视频用 ASR 转写（签名直链 mp4 + ffmpeg + 90 秒分块），
   可在播放的同时并行转写；受 `local/private.toml` 的 `[asr] enabled` 开关控制（默认关），关掉就回退旧流程。
+  **只有读到 TOML 布尔 `enabled = true` 或本次显式 `--force` 才运行**；配置缺失/损坏/非布尔值同样拒绝，
+  且停在读密钥、下载、ffmpeg、建输出之前。密钥跟着最终端点走：MiMo 官方端点保留原取钥方式，
+  自定义端点只用明确为它指定的密钥（`--api-key`/`--provider-key-env`/`--key-file`/配置 `key_file`），
+  指定的环境变量缺失立即报错，绝不把 MiMo 密钥发给别家。
   默认提供方是 MiMo，但 `--endpoint/--model/--auth-style/--provider-key-env` 可换成任意 OpenAI 兼容端点，
   本地 faster-whisper 转写也能直接喂（只认 `asr/<节>.txt` 这个结果文件）。安装、免费路线与排错见 [ASR 说明](references/asr.md)。
 - [知识总结拼装](scripts/knowledge_doc.py)：校验每节 note（要点条数/时间戳/不许抄题/不许事务占位），按章拼成 `knowledge.md`；`build` 缺节会点名。

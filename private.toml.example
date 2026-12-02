@@ -38,9 +38,14 @@ redo_once = false
 # Optional: the rest of the skill works without it. Enabling needs all three of
 #   1) ffmpeg + ffprobe on PATH
 #   2) an API key: local/mimo.key, $MIMO_API_KEY, $ASR_API_KEY, or --provider-key-env
-#   3) this switch set to true
+#   3) this switch set to the TOML boolean true (no quotes: "true"/"false" do NOT count)
+# A missing, unreadable or key-less config also keeps ASR off; the script stops before
+# reading any key, downloading media, starting ffmpeg or creating output. --force enables
+# one run only. Python 3.10 needs `pip install tomli` (or 3.11+) to read this switch.
 # The default provider is MiMo (model mimo-v2.5-asr). Any OpenAI-compatible endpoint that
 # accepts the same `input_audio` chat payload works; free/local routes are in references/asr.md.
+# A non-MiMo endpoint only uses a key explicitly named for it (--api-key / --provider-key-env
+# / --key-file or key_file below); MiMo env vars and local/mimo.key are never sent elsewhere.
 # MiMo invite (author's referral link, entirely optional): code KQDN7K
 #   https://platform.xiaomimimo.com?ref=KQDN7K  -> both sides get ¥10 credit + 10% off the first order
 enabled = false
