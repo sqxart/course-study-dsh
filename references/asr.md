@@ -36,6 +36,8 @@ chunk_seconds = 90        # 实测值；600 秒分块会让模型把同一段复
 - **其它端点**只认**明确为它指定**的密钥：`--api-key`、`--provider-key-env` 指定的环境变量（**缺失立即报错，不回退**）、或明确的 `--key-file` / 配置 `key_file`。**绝不读 `MIMO_API_KEY`/`ASR_API_KEY`，也绝不把默认 `local/mimo.key` 发给别家。**
 - 命令行 `--endpoint` 覆盖了配置端点时，配置里的 `key_file` 属于旧服务商，**不再沿用**（除非两者指向同一端点）。
 - `--force` 只决定本次是否启用转写，**不提供任何密钥**。
+- `auth_style` 优先级：**命令行 `--auth-style` > 配置 `[asr] auth_style` > 默认 `api-key`**（显式 `--auth-style api-key` 能压过配置里的 bearer）。
+- `[asr]` 必须是 TOML **表**（`[asr]` 段）；误写成 `asr = "disabled"` / `asr = true` 等非表类型会被拒绝运行并提示正确写法，零网络请求。
 
 `local/mimo.key` 只放一行 key，**不要提交、不要贴进 issue**。
 
@@ -100,7 +102,7 @@ python -c "from faster_whisper import WhisperModel as W; m=W('small', device='cp
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | `ffmpeg not found on PATH` | 没装 ffmpeg | 装完重开终端 |
-| `ASR is switched off` | `enabled` 是 false、缺文件、配置损坏、没有 enabled 键、值不是布尔 true，或 3.10 缺 TOML 解析器 | 按提示改配置（`enabled = true` 不带引号；3.10 装 `tomli`），或临时 `--force` |
+| `ASR is switched off` | `enabled` 是 false、缺文件、配置损坏、没有 enabled 键、值不是布尔 true、`[asr]` 被写成非表类型（如 `asr="disabled"`），或 3.10 缺 TOML 解析器 | 按提示改配置（`[asr]` 段下 `enabled = true` 不带引号；3.10 装 `tomli`），或临时 `--force` |
 | `no API key`（MiMo） | MiMo 的几个来源都没有 key | 写 `local/mimo.key` 或设 `MIMO_API_KEY`/`ASR_API_KEY` |
 | `no API key for <endpoint>` / `environment variable ... is not set` | 自定义端点没有明确指定的密钥，或指定的环境变量缺失 | 用 `--api-key` / `--provider-key-env` / `--key-file`（或配置 `key_file`）为它指定；MiMo 密钥不会发给别家 |
 | 403 / 401 | key 错、或服务商要 `bearer` 而不是 `api-key` | 加 `--auth-style bearer` |

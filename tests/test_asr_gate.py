@@ -175,6 +175,16 @@ class GateTest(unittest.TestCase):
         code, error = harness.run()
         self.assertStopped(harness, code, error, 'unreadable')
 
+    def test_asr_section_string_blocks(self):
+        harness = self.cli('asr = "disabled"\n', mimo_key='fake-mimo-key')
+        code, error = harness.run()
+        self.assertStopped(harness, code, error, '[asr]', 'table', 'enabled = true')
+
+    def test_asr_section_bool_blocks(self):
+        harness = self.cli('asr = true\n', mimo_key='fake-mimo-key')
+        code, error = harness.run()
+        self.assertStopped(harness, code, error, '[asr]', 'table')
+
     def test_gate_fires_before_key_lookup(self):
         harness = self.cli(config_text=None)  # no key anywhere either
         code, error = harness.run()
@@ -282,6 +292,30 @@ class CredentialTest(unittest.TestCase):
         self.assertEqual(request['headers'].get('authorization'), 'Bearer fake-custom-key')
         self.assertNotIn('api-key', request['headers'])
         self.assertEqual(request['body']['model'], 'whisper-test')
+
+    def test_cli_auth_style_api_key_overrides_config_bearer(self):
+        harness = self.cli('[asr]\nenabled = true\n')
+        key = harness.key_file('custom.key', 'fake-custom-key')
+        harness.config.write_text(
+            '[asr]\nenabled = true\nendpoint = "{0}"\nauth_style = "bearer"\nkey_file = "{1}"\n'.format(
+                CUSTOM, str(key).replace('\\', '\\\\')), encoding='utf-8')
+        code, error = harness.run(['--auth-style', 'api-key'])
+        self.assertRan(harness, code, error)
+        request = harness.requests[0]
+        self.assertEqual(request['headers'].get('api-key'), 'fake-custom-key')
+        self.assertNotIn('authorization', request['headers'])
+
+    def test_cli_auth_style_bearer_overrides_config_api_key(self):
+        harness = self.cli('[asr]\nenabled = true\n')
+        key = harness.key_file('custom.key', 'fake-custom-key')
+        harness.config.write_text(
+            '[asr]\nenabled = true\nendpoint = "{0}"\nauth_style = "api-key"\nkey_file = "{1}"\n'.format(
+                CUSTOM, str(key).replace('\\', '\\\\')), encoding='utf-8')
+        code, error = harness.run(['--auth-style', 'bearer'])
+        self.assertRan(harness, code, error)
+        request = harness.requests[0]
+        self.assertEqual(request['headers'].get('authorization'), 'Bearer fake-custom-key')
+        self.assertNotIn('api-key', request['headers'])
 
     def test_custom_named_env_missing_blocks_even_with_force(self):
         harness = self.cli('[asr]\nenabled = true\nendpoint = "{0}"\n'.format(CUSTOM),

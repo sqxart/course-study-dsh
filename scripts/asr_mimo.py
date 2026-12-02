@@ -269,8 +269,9 @@ def main(argv=None):
     parser.add_argument('--provider-key-env', help='Extra env var to read the key from, e.g. GROQ_API_KEY')
     parser.add_argument('--endpoint', help='OpenAI-compatible chat-completions URL (default: MiMo)')
     parser.add_argument('--model', help='ASR model name (default: mimo-v2.5-asr)')
-    parser.add_argument('--auth-style', default='api-key', choices=('api-key', 'bearer'),
-                        help='api-key header (MiMo) or Authorization: Bearer (most other providers)')
+    parser.add_argument('--auth-style', default=None, choices=('api-key', 'bearer'),
+                        help='api-key header (MiMo) or Authorization: Bearer (most other providers); '
+                             'overrides [asr] auth_style, which overrides the api-key default')
     parser.add_argument('--keep-audio', action='store_true', help='Keep the intermediate mp3 chunks')
     parser.add_argument('--force', action='store_true',
                         help='Enable transcription for this run only, even when [asr] enabled is not '
@@ -280,7 +281,14 @@ def main(argv=None):
     # Gate first: nothing below may read a key, download media, start ffmpeg or create output
     # unless the config carries the real boolean true or this run explicitly forces it.
     payload, config_reason = load_private_config()
-    config = (payload or {}).get('asr') or {}
+    asr_value = (payload or {}).get('asr')
+    if asr_value is not None and not isinstance(asr_value, dict):
+        # `asr = "disabled"` (or any non-table) is a config mistake, not a switch: refuse to
+        # guess, send nothing, and show the correct shape.
+        config_reason = ('[asr] must be a TOML table, got {0} {1!r}; write it as a section:\n'
+                         '[asr]\nenabled = true'.format(type(asr_value).__name__, asr_value))
+        asr_value = None
+    config = asr_value or {}
     enabled = config.get('enabled')
     if enabled is not True and not args.force:
         raise SystemExit(asr_off_message(enabled, config_reason))
@@ -294,7 +302,11 @@ def main(argv=None):
         cli_endpoint.rstrip('/') == (config_endpoint or ENDPOINT).rstrip('/'))
     args.endpoint = endpoint
     args.model = args.model or config.get('model')
-    args.auth_style = args.auth_style if args.auth_style != 'api-key' else (config.get('auth_style') or 'api-key')
+    # auth_style precedence: explicit CLI > config > api-key default.
+    config_auth = config.get('auth_style')
+    if config_auth not in ('api-key', 'bearer'):
+        config_auth = None
+    args.auth_style = args.auth_style or config_auth or 'api-key'
 
     key = read_key(args, endpoint=endpoint, config=config,
                    config_credentials_apply=config_credentials_apply)
